@@ -280,7 +280,7 @@ function render() {
           <button type="button" class="btn" data-del="${i}:${j}" aria-label="${j + 1}단계 빼기">빼기</button></div>`).join('')}
         <div class="row"><button type="button" class="btn" data-add="${i}">+ 단계 추가</button><button type="button" class="btn pri" data-go="${i}">진행</button></div></div>` : ''}
       ${m.plan && !m.draft ? `<div class="plan"><h3>팀장이 나눈 일</h3>${m.plan.map(s => `<div class="step ${s.state}"><span class="st">${ICON[s.state]}</span><span><b>${esc(AI[s.ai]?.name)}</b> ${esc(s.task)}</span></div>`).join('')}</div>` : ''}
-      ${(m.parts || []).map(p => `<details class="part"><summary>${esc(AI[p.ai]?.name)}의 결과 보기</summary>${p.error ? `<p class="err">${esc(p.error)}</p>` : img(p.img) + md(p.ai === 'image' ? '' : p.text)}${srcs(p.sources)}</details>`).join('')}
+      ${(m.parts || []).map(p => `<details class="part"${p.error ? " open" : ""}><summary>${esc(AI[p.ai]?.name)}의 결과 보기</summary>${p.error ? `<p class="err">${esc(p.error)}</p>` : img(p.img) + md(p.ai === 'image' ? '' : p.text)}${srcs(p.sources)}</details>`).join('')}
       <div class="body">${img(m.img)}${m.text ? md(m.text) : ''}</div>
       ${m.status ? `<div class="think">${esc(m.status)}</div>` : ''}
       ${m.error ? `<p class="err">${esc(m.error)}</p>` : ''}
