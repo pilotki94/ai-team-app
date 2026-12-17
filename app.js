@@ -9,9 +9,10 @@ const AI = {
   gpt: { name: 'ChatGPT', color: 'var(--gpt)' },
   image: { name: 'ChatGPT 그림', color: 'var(--img)' },
   team: { name: 'AI팀', color: 'var(--accent)' },
+  talk: { name: 'Claude', color: 'var(--claude)' },
 };
 const MODES = [
-  ['claude', 'Claude 혼자'], ['team', '팀으로 나눠서'], ['gemini', 'Gemini'], ['gpt', 'ChatGPT'], ['image', '그림'],
+  ['talk', '대화'], ['claude', 'Claude 혼자'], ['team', '팀으로 나눠서'], ['gemini', 'Gemini'], ['gpt', 'ChatGPT'], ['image', '그림'],
 ];
 const SMALL_CLAUDE = 'claude-haiku-5-5'; // 프로젝트 고르기·노트 정리 같은 작은 일
 const DEFAULTS = { mClaude: 'claude-opus-5-5', mGemini: 'gemini-3.8-flash', mGpt: 'gpt-6-luna', mImg: 'gpt-image-2.6-flare', wClaude: false, autoSend: false, aiMic: true, vocab: '' };
@@ -35,7 +36,7 @@ const idb = (() => {
   return { get: k => tx('readonly', s => s.get(k)), set: (k, v) => tx('readwrite', s => s.put(v, k)), del: k => tx('readwrite', s => s.delete(k)) };
 })();
 
-let D = { chats: [], projects: [], cur: null, mode: 'claude' };
+let D = { chats: [], projects: [], cur: null, mode: 'talk' };
 let saveT;
 const persist = () => { clearTimeout(saveT); saveT = setTimeout(() => idb.set('data', D).catch(() => {}), 300); };
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
@@ -298,6 +299,11 @@ const baseSystem = (who, proj, files) => [
   proj ? `\n지금 진행 중인 프로젝트: "${proj.name}"\n프로젝트 노트(지금까지의 결정과 진행 상황):\n${proj.notes || '(아직 없음)'}` : '',
 ].join('\n');
 
+// 대화 모드: 사람과 이야기하듯 짧게 주고받는다. 큰 일이면 팀으로 나눌지 먼저 묻는다.
+const TALK_RULE = '\n지금은 대화 모드야. Ki와 말로 주고받는 중이니 친구처럼 자연스럽게, 보통 2~5문장으로 짧게 답하고 필요하면 되물어. 답은 소리로도 읽히니 표나 긴 목록은 피해. 그림이나 접는 섹션이 꼭 필요한 설명이면 넣어도 돼(읽을 때는 건너뛰어).\n' +
+  'Ki의 요청이 여러 단계 조사·비교·긴 코딩·문서 작성처럼 큰 일이면, 답 끝에 "이건 팀으로 나눠서 해 볼까요?"라고 묻고 맨 마지막 줄에 [[TEAM]] 이라고만 써. 작은 일이면 [[TEAM]]을 쓰지 마.';
+const YES = /^(응|어|네|예|그래|좋아|오케이|ok|okay|해\s*줘|해\s*봐|그렇게|진행|부탁|팀으로)/i;
+const GO = /^(진행|시작|그대로|좋아\s*진행|실행|오케이\s*진행)/i;
 const history = (chat, n = 20) => chat.msgs.slice(-n).filter(m => m.text).map(m => ({ role: m.role === 'user' ? 'user' : 'assistant', content: m.role === 'user' ? m.text : (m.ai && m.ai !== 'claude' ? `[${AI[m.ai]?.name}] ` : '') + m.text }));
 // 대화는 user로 시작하고 user/assistant가 번갈아야 한다.
 const tidy = msgs => { const out = []; for (const m of msgs) { if (!out.length && m.role !== 'user') continue; if (out.at(-1)?.role === m.role) out.at(-1).content += '\n\n' + m.content; else out.push({ ...m }); } return out; };
@@ -354,6 +360,28 @@ async function send(text) {
     ai.used = usedNote(files);
     if (files.length) { ai.status = '생각하는 중…'; render(); }
     const msgs = tidy(history(chat));
+    if (mode === 'talk') {
+      const prev = chat.msgs.slice(0, -2).reverse().find(m => m.role === 'ai');
+      const prevIdx = chat.msgs.lastIndexOf(prev);
+      // 말로 "진행" 하면 화면의 팀 계획을 실행한다.
+      if (prev?.draft && GO.test(text)) { chat.msgs.pop(); busy = null; setBusy(false); render(); await runPlan(prevIdx); return; }
+      // 팀으로 나누자는 제안에 "응/그래" 하면 계획표를 만든다.
+      if (prev?.offer && YES.test(text)) {
+        ai.ai = 'team';
+        await planTeam(ai, proj, tidy([...msgs.slice(0, -1), { role: 'user', content: prev.offer }]), files, ctl.signal);
+        delete prev.offer; delete ai.status;
+        ai.say = '팀 계획을 화면에 올렸어요. 고칠 게 없으면 진행이라고 말하거나 진행 버튼을 눌러 주세요.';
+        talkSpeak(ai.say);
+        return;
+      }
+      const r = await callClaude({ system: baseSystem('Claude', proj, files) + TALK_RULE, messages: msgs, search: S.wClaude, files, effort: 'low', signal: ctl.signal });
+      Object.assign(ai, r);
+      if (/\[\[TEAM\]\]/.test(ai.text)) { ai.text = ai.text.replace(/\s*\[\[TEAM\]\]\s*/g, '').trim(); ai.offer = text; }
+      delete ai.status;
+      talkSpeak(ai.text);
+      updateNotes(chat);
+      return;
+    }
     if (mode === 'claude') Object.assign(ai, await callClaude({ system: baseSystem('Claude', proj, files), messages: msgs, search: S.wClaude, files, signal: ctl.signal }));
     else if (mode === 'gemini') Object.assign(ai, await callGemini({ system: baseSystem('Gemini, 조사 담당', proj, files), messages: msgs, files, signal: ctl.signal }));
     else if (mode === 'gpt') Object.assign(ai, await callGpt({ system: baseSystem('ChatGPT, 검토와 아이디어 담당', proj, files), messages: msgs, files, signal: ctl.signal }));
@@ -398,7 +426,7 @@ async function runPlan(mi) {
     ai.used = usedNote(files);
     await runTeam(ai, projOf(chat), tidy(history({ msgs: chat.msgs.slice(0, mi) })), files, ctl.signal);
     delete ai.status;
-    if (S.speak) speak(ai.text);
+    if (D.mode === 'talk') talkSpeak(ai.text); else if (S.speak) speak(ai.text);
     updateNotes(chat);
   } catch (e) {
     delete ai.status;
@@ -478,6 +506,7 @@ function render() {
       ${m.status ? `<div class="think">${esc(m.status)}</div>` : ''}
       ${m.error ? `<p class="err">${esc(m.error)}</p>` : ''}
       ${srcs(m.sources)}
+      ${m.offer && !m.status ? `<div class="row"><button type="button" class="btn pri" data-offer="${i}">팀으로 나눠서 하기</button></div>` : ''}
       ${!m.status && !m.draft ? `<div class="tools"><button data-copy="${i}">복사</button><button data-say="${i}">읽어 주기</button></div>` : ''}
     </div>`).join('');
   // ```svg 블록은 그림으로 보여 준다 (안전하게 걸러서).
@@ -502,7 +531,7 @@ function renderFiles() {
 }
 function renderModes() {
   $('modes').innerHTML = MODES.map(([k, t]) => `<button type="button" data-mode="${k}" aria-pressed="${D.mode === k}"><span class="dot" style="background:${AI[k].color}"></span>${t}</button>`).join('');
-  $('hint').textContent = { claude: 'Claude가 혼자 처음부터 끝까지 해요.', team: '팀장 Claude가 Gemini, ChatGPT에게 잘하는 일을 나눠 맡겨요.', gemini: 'Gemini가 구글 검색으로 조사해서 답해요.', gpt: 'ChatGPT가 답해요.', image: 'ChatGPT가 그림을 그려요.' }[D.mode];
+  $('hint').textContent = { talk: '저와 이야기하듯 주고받아요. 마이크를 한 번 누르면 손 안 대고 계속 대화해요. 큰 일은 팀으로 나눌지 물어봐요.', claude: 'Claude가 혼자 처음부터 끝까지 해요.', team: '팀장 Claude가 Gemini, ChatGPT에게 잘하는 일을 나눠 맡겨요.', gemini: 'Gemini가 구글 검색으로 조사해서 답해요.', gpt: 'ChatGPT가 답해요.', image: 'ChatGPT가 그림을 그려요.' }[D.mode];
 }
 function renderHist() {
   const proj = D.projects.map(p => `<a href="#" data-proj="${p.id}"><span>📁 ${esc(p.name)}</span><small>${new Date(p.updated).toLocaleDateString('ko-KR')}</small></a>`).join('');
@@ -519,11 +548,29 @@ async function copy(t, b) { try { await navigator.clipboard.writeText(t); b.text
 // ---------- 음성 ----------
 const plain = s => (s || '').replace(/```[\s\S]*?```/g, ' 코드는 화면에서 확인해 주세요. ').replace(/[#*_`>|-]+/g, ' ').replace(/\[(.*?)\]\(.*?\)/g, '$1');
 function speak(t) {
-  if (!('speechSynthesis' in window)) return;
-  speechSynthesis.cancel();
-  const u = new SpeechSynthesisUtterance(plain(t).slice(0, 4000)); u.lang = 'ko-KR';
-  const v = speechSynthesis.getVoices().find(v => v.lang?.startsWith('ko')); if (v) u.voice = v;
-  speechSynthesis.speak(u);
+  return new Promise(done => {
+    if (!('speechSynthesis' in window)) return done();
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(plain(t).slice(0, 4000)); u.lang = 'ko-KR';
+    const v = speechSynthesis.getVoices().find(v => v.lang?.startsWith('ko')); if (v) u.voice = v;
+    u.onend = u.onerror = () => done();
+    speechSynthesis.speak(u);
+  });
+}
+// 손 안 대고 대화: 마이크를 한 번 누르면 듣기 → 보내기 → 읽어 주기 → 다시 듣기가 이어진다. 다시 누르면 끝.
+let talkOn = false;
+function setTalk(on) {
+  talkOn = on; $('mic').classList.toggle('talk', on);
+  if (!on) { speechSynthesis?.cancel(); recA?.stop(); rec?.stop(); tell('대화를 멈췄어요. 마이크를 누르면 다시 시작해요.'); }
+}
+async function talkSpeak(t) {
+  const plainT = String(t || '').replace(/<details>[\s\S]*?<\/details>/g, ' ').replace(/```[\s\S]*?```/g, ' ');
+  await speak(plainT);
+  if (talkOn && D.mode === 'talk' && !busy) listen(true);
+}
+function listen(auto) {
+  if (S.aiMic && S.kGemini && window.MediaRecorder && navigator.mediaDevices?.getUserMedia) return toggleAiMic(auto);
+  return toggleSrMic(auto);
 }
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null;
@@ -544,7 +591,7 @@ async function transcribe(blob) {
   if (!r.ok) throw new Error('Gemini 오류: ' + (j.error?.message || r.status));
   return (j.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('').trim();
 }
-async function toggleAiMic() {
+async function toggleAiMic(auto = false) {
   if (recA) { recA.stop(); return; }
   let stream;
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
@@ -553,29 +600,49 @@ async function toggleAiMic() {
   const r = new MediaRecorder(stream, mime ? { mimeType: mime } : {}); const chunks = [];
   r.ondataavailable = e => e.data.size && chunks.push(e.data);
   const limit = setTimeout(() => r.state !== 'inactive' && r.stop(), 120000);
+  // 말이 끝나고 잠시 조용하면 저절로 멈춘다 (대화 모드). 한동안 아무 말이 없으면 대화를 쉰다.
+  let ac, vad, heard = false, quiet = 0, idle = 0;
+  if (auto) try {
+    ac = new AudioContext(); const an = ac.createAnalyser(); an.fftSize = 1024; ac.createMediaStreamSource(stream).connect(an);
+    const buf = new Float32Array(an.fftSize);
+    vad = setInterval(() => {
+      an.getFloatTimeDomainData(buf); const rms = Math.sqrt(buf.reduce((a, v) => a + v * v, 0) / buf.length);
+      if (rms > 0.02) { heard = true; quiet = 0; } else if (heard) quiet += 100; else idle += 100;
+      if ((heard && quiet > 1400) || (!heard && idle > 10000)) r.state !== 'inactive' && r.stop();
+    }, 100);
+  } catch {}
   r.onstop = async () => {
-    clearTimeout(limit); stream.getTracks().forEach(t => t.stop()); recA = null;
+    clearTimeout(limit); clearInterval(vad); ac?.close().catch(() => {}); stream.getTracks().forEach(t => t.stop()); recA = null;
+    if (auto && !heard) { $('mic').classList.remove('on'); setTalk(false); return; }
     $('mic').classList.remove('on'); $('mic').classList.add('wait'); tell('받아쓰는 중…');
     try {
       const t = await transcribe(new Blob(chunks, { type: r.mimeType || mime || 'audio/webm' }));
       if (t) { const i = $('input'); i.value = (i.value ? i.value + ' ' : '') + t; grow(); }
-      tell(t ? '받아쓰기 끝. 고칠 곳이 있으면 고친 뒤 보내세요.' : '말소리를 못 들었어요. 다시 눌러 말해 주세요.');
-      if (t && S.autoSend) submit();
+      tell(t ? (auto ? '' : '받아쓰기 끝. 고칠 곳이 있으면 고친 뒤 보내세요.') : '말소리를 못 들었어요. 다시 눌러 말해 주세요.');
+      if (t && (auto || S.autoSend)) submit();
+      else if (auto && talkOn) listen(true);
     } catch (e) { tell('받아쓰기 실패: ' + friendly(e.message)); }
     finally { $('mic').classList.remove('wait'); }
   };
-  recA = r; r.start(); $('mic').classList.add('on'); tell('듣는 중… 말을 마치면 마이크를 한 번 더 누르세요.');
+  recA = r; r.start(); $('mic').classList.add('on'); tell(auto ? '듣고 있어요… 말을 마치면 잠깐 기다리세요. 끝내려면 마이크를 누르세요.' : '듣는 중… 말을 마치면 마이크를 한 번 더 누르세요.');
 }
 function toggleMic() {
+  if (D.mode === 'talk') { // 대화 모드: 켜고 끄기
+    if (talkOn) return setTalk(false);
+    setTalk(true); if (!busy) listen(true); return;
+  }
   if (S.aiMic && S.kGemini && window.MediaRecorder && navigator.mediaDevices?.getUserMedia) return toggleAiMic();
+  return toggleSrMic(false);
+}
+function toggleSrMic(auto) {
   if (!SR) { $('hint').textContent = '이 브라우저는 앱 안 음성 입력을 지원하지 않아요. 키보드의 마이크 버튼(Windows는 Windows 키 + H)을 써 주세요.'; return; }
   if (rec) { rec.stop(); return; }
   rec = new SR(); rec.lang = 'ko-KR'; rec.interimResults = true; rec.continuous = false;
   const base = $('input').value ? $('input').value + ' ' : '';
   rec.onresult = e => { $('input').value = base + [...e.results].map(r => r[0].transcript).join(''); grow(); };
-  rec.onend = () => { $('mic').classList.remove('on'); rec = null; if (S.autoSend && $('input').value.trim()) submit(); };
+  rec.onend = () => { $('mic').classList.remove('on'); rec = null; const has = $('input').value.trim(); if (has && (auto || S.autoSend)) submit(); else if (auto && !has) setTalk(false); };
   rec.onerror = e => { $('hint').textContent = e.error === 'not-allowed' ? '마이크 사용을 허용해 주세요.' : '음성 입력이 멈췄어요. 다시 눌러 주세요.'; };
-  $('mic').classList.add('on'); rec.start();
+  $('mic').classList.add('on'); rec.start(); if (auto) tell('듣고 있어요… 끝내려면 마이크를 누르세요.');
 }
 
 // ---------- 설정 ----------
@@ -630,7 +697,7 @@ function submit() { if (busy) { busy.abort(); return; } const t = $('input').val
   // PC에서는 파일을 화면에 끌어다 놓아도 붙는다.
   addEventListener('dragover', e => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault(); });
   addEventListener('drop', e => { if (e.dataTransfer?.files?.length) { e.preventDefault(); addFiles([...e.dataTransfer.files]); } });
-  $('modes').addEventListener('click', e => { const b = e.target.closest('[data-mode]'); if (b) { D.mode = b.dataset.mode; renderModes(); persist(); } });
+  $('modes').addEventListener('click', e => { const b = e.target.closest('[data-mode]'); if (b) { if (talkOn && b.dataset.mode !== 'talk') setTalk(false); D.mode = b.dataset.mode; renderModes(); persist(); } });
   $('chat').addEventListener('click', e => {
     const id = e.target.closest('[data-idea]'); if (id) { $('input').value = id.dataset.idea; grow(); $('input').focus(); }
     const c = e.target.closest('[data-copy]'); if (c) copy(curChat().msgs[c.dataset.copy].text, c);
@@ -638,6 +705,7 @@ function submit() { if (busy) { busy.abort(); return; } const t = $('input').val
     const del = e.target.closest('[data-del]'); if (del) { const [a, b] = del.dataset.del.split(':').map(Number); curChat().msgs[a].plan.splice(b, 1); render(); persist(); }
     const add = e.target.closest('[data-add]'); if (add) { curChat().msgs[add.dataset.add].plan.push({ ai: 'claude', task: '', state: 'wait' }); render(); persist(); }
     const go = e.target.closest('[data-go]'); if (go) runPlan(Number(go.dataset.go));
+    const of = e.target.closest('[data-offer]'); if (of && !busy) { const m = curChat().msgs[of.dataset.offer]; const req = m.offer; delete m.offer; const keep = D.mode; D.mode = 'team'; renderModes(); send(req).finally(() => { D.mode = keep; renderModes(); persist(); }); }
   });
   // 계획표를 고칠 때는 화면을 다시 그리지 않고 값만 저장한다 (입력 중 커서 유지).
   $('chat').addEventListener('input', e => { const t = e.target.closest('[data-f]'); if (!t) return; curChat().msgs[t.dataset.mi].plan[t.dataset.si][t.dataset.f] = t.value; persist(); });
