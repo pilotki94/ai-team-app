@@ -178,7 +178,7 @@ async function send(text) {
     else if (mode === 'gemini') Object.assign(ai, await callGemini({ system: baseSystem('Gemini, 조사 담당', proj), messages: msgs, signal: ctl.signal }));
     else if (mode === 'gpt') Object.assign(ai, await callGpt({ system: baseSystem('ChatGPT, 검토와 아이디어 담당', proj), messages: msgs, signal: ctl.signal }));
     else if (mode === 'image') { ai.status = '그림 그리는 중…'; render(); ai.img = await genImage(text, ctl.signal); ai.text = '그림을 그렸어요.'; }
-    else await runTeam(chat, ai, proj, msgs, ctl.signal);
+    else { await planTeam(ai, proj, msgs, ctl.signal); delete ai.status; return; }
     delete ai.status;
     if (S.speak) speak(ai.text);
     updateNotes(chat);
@@ -190,7 +190,7 @@ async function send(text) {
   }
 }
 
-async function runTeam(chat, ai, proj, msgs, signal) {
+async function planTeam(ai, proj, msgs, signal) {
   ai.status = '팀장 Claude가 일을 나누는 중…'; render();
   const have = { claude: !!S.kClaude, gemini: !!S.kGemini, gpt: !!S.kGpt, image: !!S.kGpt };
   const schema = { type: 'object', additionalProperties: false, required: ['steps'], properties: { steps: { type: 'array', items: {
@@ -199,7 +199,33 @@ async function runTeam(chat, ai, proj, msgs, signal) {
     `Ki의 요청: """${msgs.at(-1).content}"""\n\n이 일을 팀원에게 나눠 줘. 팀원: gemini(구글 검색 기반 조사·비교·최신 정보), gpt(두 번째 의견·검토·문구 아이디어), image(그림 생성, task에 영어 그림 설명), claude(기획·코딩·글쓰기·정리).\n` +
     `지금 쓸 수 있는 팀원: ${Object.keys(have).filter(k => have[k]).join(', ')}. 쓸 수 없는 팀원은 넣지 마.\n` +
     '1~5단계, 순서대로 실행돼. 앞 단계 결과는 뒤 단계에 전달돼. 마지막 정리는 따로 하니 넣지 않아도 돼. task는 그 팀원에게 보낼 구체적인 지시로 써.' }]) });
+  // 바로 실행하지 않고, Ki가 확인하고 고친 뒤 '진행'을 눌러야 시작한다.
   ai.plan = plan.steps.map(s => ({ ...s, state: 'wait' }));
+  ai.draft = true;
+}
+
+// 계획표의 '진행'을 눌렀을 때: 그 앞까지의 대화로 팀을 돌린다.
+async function runPlan(mi) {
+  const chat = curChat(), ai = chat?.msgs[mi];
+  if (!ai?.draft || busy) return;
+  ai.plan = ai.plan.filter(s => s.task.trim());
+  if (!ai.plan.length) { ai.error = '할 일이 없어요. 단계를 추가해 주세요.'; render(); return; }
+  delete ai.draft; delete ai.error;
+  const ctl = new AbortController(); busy = ctl; setBusy(true);
+  try {
+    await runTeam(ai, projOf(chat), tidy(history({ msgs: chat.msgs.slice(0, mi) })), ctl.signal);
+    delete ai.status;
+    if (S.speak) speak(ai.text);
+    updateNotes(chat);
+  } catch (e) {
+    delete ai.status;
+    ai.error = e.name === 'AbortError' ? '멈췄어요.' : (e.message || String(e));
+  } finally {
+    busy = null; setBusy(false); chat.updated = Date.now(); render(); persist();
+  }
+}
+
+async function runTeam(ai, proj, msgs, signal) {
   ai.parts = [];
   render();
   let ctx = '';
@@ -248,13 +274,18 @@ function render() {
   }
   el.innerHTML = chat.msgs.map((m, i) => m.role === 'user' ? `<div class="msg user"><div class="bub">${esc(m.text)}</div></div>` : `
     <div class="msg ai">${who(m.ai)}
-      ${m.plan ? `<div class="plan"><h3>팀장이 나눈 일</h3>${m.plan.map(s => `<div class="step ${s.state}"><span class="st">${ICON[s.state]}</span><span><b>${esc(AI[s.ai]?.name)}</b> ${esc(s.task)}</span></div>`).join('')}</div>` : ''}
+      ${m.plan && m.draft ? `<div class="plan"><h3>팀장이 나눈 일 · 확인하고 고친 뒤 '진행'을 눌러 주세요</h3>${m.plan.map((s, j) => `<div class="estep">
+          <select data-mi="${i}" data-si="${j}" data-f="ai" aria-label="${j + 1}단계 담당">${['gemini', 'gpt', 'image', 'claude'].map(k => `<option value="${k}"${s.ai === k ? ' selected' : ''}>${esc(AI[k].name)}</option>`).join('')}</select>
+          <textarea data-mi="${i}" data-si="${j}" data-f="task" rows="2" aria-label="${j + 1}단계 할 일">${esc(s.task)}</textarea>
+          <button type="button" class="btn" data-del="${i}:${j}" aria-label="${j + 1}단계 빼기">빼기</button></div>`).join('')}
+        <div class="row"><button type="button" class="btn" data-add="${i}">+ 단계 추가</button><button type="button" class="btn pri" data-go="${i}">진행</button></div></div>` : ''}
+      ${m.plan && !m.draft ? `<div class="plan"><h3>팀장이 나눈 일</h3>${m.plan.map(s => `<div class="step ${s.state}"><span class="st">${ICON[s.state]}</span><span><b>${esc(AI[s.ai]?.name)}</b> ${esc(s.task)}</span></div>`).join('')}</div>` : ''}
       ${(m.parts || []).map(p => `<details class="part"><summary>${esc(AI[p.ai]?.name)}의 결과 보기</summary>${p.error ? `<p class="err">${esc(p.error)}</p>` : img(p.img) + md(p.ai === 'image' ? '' : p.text)}${srcs(p.sources)}</details>`).join('')}
       <div class="body">${img(m.img)}${m.text ? md(m.text) : ''}</div>
       ${m.status ? `<div class="think">${esc(m.status)}</div>` : ''}
       ${m.error ? `<p class="err">${esc(m.error)}</p>` : ''}
       ${srcs(m.sources)}
-      ${!m.status ? `<div class="tools"><button data-copy="${i}">복사</button><button data-say="${i}">읽어 주기</button></div>` : ''}
+      ${!m.status && !m.draft ? `<div class="tools"><button data-copy="${i}">복사</button><button data-say="${i}">읽어 주기</button></div>` : ''}
     </div>`).join('');
   el.querySelectorAll('pre').forEach(pre => { const b = document.createElement('button'); b.className = 'copy'; b.type = 'button'; b.textContent = '복사'; b.onclick = () => copy(pre.innerText.replace(/복사$/, ''), b); pre.append(b); });
   const main = $('main'); main.scrollTop = main.scrollHeight;
@@ -352,7 +383,13 @@ function submit() { if (busy) { busy.abort(); return; } const t = $('input').val
     const id = e.target.closest('[data-idea]'); if (id) { $('input').value = id.dataset.idea; grow(); $('input').focus(); }
     const c = e.target.closest('[data-copy]'); if (c) copy(curChat().msgs[c.dataset.copy].text, c);
     const s = e.target.closest('[data-say]'); if (s) speak(curChat().msgs[s.dataset.say].text);
+    const del = e.target.closest('[data-del]'); if (del) { const [a, b] = del.dataset.del.split(':').map(Number); curChat().msgs[a].plan.splice(b, 1); render(); persist(); }
+    const add = e.target.closest('[data-add]'); if (add) { curChat().msgs[add.dataset.add].plan.push({ ai: 'claude', task: '', state: 'wait' }); render(); persist(); }
+    const go = e.target.closest('[data-go]'); if (go) runPlan(Number(go.dataset.go));
   });
+  // 계획표를 고칠 때는 화면을 다시 그리지 않고 값만 저장한다 (입력 중 커서 유지).
+  $('chat').addEventListener('input', e => { const t = e.target.closest('[data-f]'); if (!t) return; curChat().msgs[t.dataset.mi].plan[t.dataset.si][t.dataset.f] = t.value; persist(); });
+  $('chat').addEventListener('change', e => { const t = e.target.closest('[data-f]'); if (!t) return; curChat().msgs[t.dataset.mi].plan[t.dataset.si][t.dataset.f] = t.value; persist(); });
   $('newBtn').addEventListener('click', () => { D.cur = null; render(); persist(); $('input').focus(); });
   $('speakBtn').addEventListener('click', () => { S.speak = !S.speak; saveSettings(); $('speakBtn').setAttribute('aria-pressed', S.speak); $('wave').setAttribute('opacity', S.speak ? 1 : .25); if (!S.speak) speechSynthesis?.cancel(); });
   $('histBtn').addEventListener('click', () => { renderHist(); $('hist').showModal(); });
