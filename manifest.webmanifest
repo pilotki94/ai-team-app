@@ -1,0 +1,16 @@
+{
+  "name": "AI팀",
+  "short_name": "AI팀",
+  "description": "Claude, Gemini, ChatGPT를 한 화면에서 부르는 나만의 AI 팀",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#faf9f5",
+  "theme_color": "#7c5cff",
+  "lang": "ko",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

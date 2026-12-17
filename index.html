@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<title>AI팀</title>
+<meta name="description" content="Claude, Gemini, ChatGPT를 한 화면에서 부르는 나만의 AI 팀 앱">
+<meta name="theme-color" content="#7c5cff">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="AI팀">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+  --bg:light-dark(#faf9f5,#1f1e1c);--panel:light-dark(#ffffff,#2a2926);--soft:light-dark(#f0eee6,#34332f);
+  --ink:light-dark(#1f1e1d,#ecebe6);--mute:light-dark(#6b6a65,#a5a39b);--line:light-dark(#e4e1d6,#45433e);
+  --accent:#7c5cff;--claude:#d97757;--gemini:#3b82f6;--gpt:#10a37f;--img:#e0a800}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans KR",system-ui,sans-serif;overflow:hidden}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+.app{display:grid;grid-template-rows:auto 1fr auto;height:100dvh;padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left)}
+header{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line)}
+header h1{font-size:18px;margin:0;flex:1;display:flex;align-items:center;gap:8px;font-weight:700;white-space:nowrap;overflow:hidden}
+header h1 small{overflow:hidden;text-overflow:ellipsis}
+header h1 img{width:28px;height:28px;border-radius:8px}
+.ib{width:44px;height:44px;border:0;background:none;border-radius:12px;display:grid;place-items:center}
+.ib:hover{background:var(--soft)}
+.ib svg{width:22px;height:22px}
+main{overflow-y:auto;padding:16px 12px 24px}
+.wrap{max-width:760px;margin:0 auto}
+.hello{text-align:center;padding:12vh 8px 0}
+.hello img{width:72px;height:72px;border-radius:20px}
+.hello h2{font-size:30px;line-height:1.15;margin:16px 0 8px}
+.hello p{color:var(--mute);margin:0 0 20px}
+.ideas{display:grid;gap:8px;max-width:520px;margin:0 auto}
+.ideas button{border:1px solid var(--line);background:var(--panel);border-radius:14px;padding:12px 14px;text-align:start}
+.msg{margin:18px 0}
+.msg.user{display:flex;justify-content:flex-end}
+.msg.user .bub{background:var(--soft);border-radius:18px 18px 4px 18px;padding:10px 14px;max-width:85%;white-space:pre-wrap;overflow-wrap:anywhere}
+.who{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:700;margin-bottom:4px}
+.dot{width:10px;height:10px;border-radius:50%}
+.body{overflow-wrap:anywhere}
+.body p{margin:.4em 0}.body pre{background:var(--soft);border-radius:10px;padding:12px;overflow-x:auto;position:relative;font-size:14px}
+.body code{font-family:ui-monospace,Consolas,monospace;font-size:.92em}
+.body table{border-collapse:collapse;display:block;overflow-x:auto}.body td,.body th{border:1px solid var(--line);padding:4px 8px}
+.body img{max-width:100%;border-radius:12px}
+.copy{position:absolute;top:6px;right:6px;border:1px solid var(--line);background:var(--panel);border-radius:8px;font-size:12px;padding:2px 8px}
+.tools{display:flex;gap:4px;margin-top:4px}
+.tools button{border:0;background:none;color:var(--mute);font-size:13px;padding:6px 8px;border-radius:8px}
+.tools button:hover{background:var(--soft)}
+.src{font-size:13px;color:var(--mute);margin-top:6px}.src a{color:inherit}
+.plan{border:1px solid var(--line);background:var(--panel);border-radius:14px;padding:10px 12px;margin:10px 0}
+.plan h3{font-size:14px;margin:0 0 6px}
+.step{display:flex;gap:8px;align-items:flex-start;font-size:14px;padding:4px 0}
+.step .st{width:18px;flex:none;text-align:center}
+.step.run .st{animation:pulse 1s infinite}
+@keyframes pulse{50%{opacity:.3}}
+@media (prefers-reduced-motion:reduce){.step.run .st{animation:none}}
+details.part{border-inline-start:3px solid var(--line);padding-inline-start:10px;margin:8px 0}
+details.part summary{cursor:pointer;font-size:14px;color:var(--mute)}
+.think{color:var(--mute);font-size:14px}
+.err{color:#d33}
+footer{padding:8px 12px calc(10px + env(safe-area-inset-bottom));border-top:1px solid var(--line);background:var(--bg)}
+.modes{display:flex;gap:6px;overflow-x:auto;max-width:760px;margin:0 auto 8px;scrollbar-width:none}
+.modes button{flex:none;border:1px solid var(--line);background:var(--panel);border-radius:999px;padding:6px 12px;font-size:14px;display:flex;align-items:center;gap:6px;min-height:36px}
+.modes button[aria-pressed=true]{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 14%,var(--panel));font-weight:700}
+.box{max-width:760px;margin:0 auto;display:flex;align-items:flex-end;gap:6px;background:var(--panel);border:1px solid var(--line);border-radius:22px;padding:6px}
+.box textarea{flex:1;border:0;background:none;resize:none;max-height:40vh;padding:8px 8px;font-size:16px;outline:none}
+.box .ib{width:42px;height:42px}
+#send{background:var(--accent);color:#fff;border-radius:50%}
+#send:disabled{opacity:.4}
+#mic.on{background:#e5484d;color:#fff;border-radius:50%}
+.hint{max-width:760px;margin:6px auto 0;font-size:12px;color:var(--mute);text-align:center}
+dialog{border:0;border-radius:18px;background:var(--panel);color:var(--ink);width:min(560px,94vw);max-height:90dvh;padding:0}
+dialog::backdrop{background:rgb(0 0 0/.4)}
+.dlg{padding:18px;overflow-y:auto;max-height:90dvh}
+.dlg h2{margin:0 0 4px;font-size:22px}
+.dlg h3{margin:18px 0 6px;font-size:16px;display:flex;align-items:center;gap:6px}
+.dlg label{display:block;font-size:14px;color:var(--mute);margin:8px 0 4px}
+.dlg input,.dlg select{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);font-size:16px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px}
+.btn{border:1px solid var(--line);background:var(--bg);border-radius:10px;padding:9px 14px;min-height:44px}
+.btn.pri{background:var(--accent);border-color:var(--accent);color:#fff}
+.note{font-size:13px;color:var(--mute)}
+.chk{display:flex;gap:8px;align-items:center;font-size:15px;color:var(--ink)!important}
+.chk input{width:22px;height:22px}
+.list a{display:flex;justify-content:space-between;gap:8px;padding:10px;border-radius:10px;color:inherit;text-decoration:none}
+.list a:hover,.list a.cur{background:var(--soft)}
+.list small{color:var(--mute);flex:none}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <button class="ib" id="histBtn" aria-label="대화 목록"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h10"/></svg></button>
+    <h1><img src="icons/icon-192.png" alt="">AI팀</h1>
+    <button class="ib" id="speakBtn" aria-label="답 읽어 주기" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 5 6 9H3v6h3l5 4z"/><path id="wave" d="M16 9a4 4 0 0 1 0 6M19 6a8 8 0 0 1 0 12" opacity=".25"/></svg></button>
+    <button class="ib" id="newBtn" aria-label="새 대화"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg></button>
+    <button class="ib" id="setBtn" aria-label="설정"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 0 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 0 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 0 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 0 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+  </header>
+  <main id="main"><div class="wrap" id="chat"></div></main>
+  <footer>
+    <div class="modes" id="modes" role="group" aria-label="누구에게 맡길까요"></div>
+    <form class="box" id="form">
+      <button type="button" class="ib" id="mic" aria-label="말로 입력"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+      <textarea id="input" rows="1" placeholder="무엇을 도와드릴까요?" aria-label="메시지"></textarea>
+      <button class="ib" id="send" aria-label="보내기" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+    </form>
+    <div class="hint" id="hint"></div>
+  </footer>
+</div>
+
+<dialog id="hist"><div class="dlg">
+  <h2>대화 목록</h2>
+  <div class="list" id="histList"></div>
+  <div class="row"><button class="btn" id="histClose">닫기</button></div>
+</div></dialog>
+
+<dialog id="set"><form class="dlg" id="setForm" method="dialog">
+  <h2>설정</h2>
+  <p class="note">API 키는 이 기기 안에만 저장되고, 각 AI 회사로만 보내져요. 다른 곳으로는 보내지 않아요.</p>
+
+  <h3><span class="dot" style="background:var(--claude)"></span>Claude (팀장, 기획·코딩)</h3>
+  <label for="kClaude">Anthropic API 키</label><input id="kClaude" type="password" autocomplete="off" placeholder="sk-ant-...">
+  <label for="mClaude">모델</label><input id="mClaude" list="lClaude" autocomplete="off"><datalist id="lClaude"></datalist>
+  <label class="chk"><input type="checkbox" id="wClaude"> Claude도 웹 검색 쓰기</label>
+
+  <h3><span class="dot" style="background:var(--gemini)"></span>Gemini (조사)</h3>
+  <label for="kGemini">Google AI Studio API 키</label><input id="kGemini" type="password" autocomplete="off" placeholder="AIza...">
+  <label for="mGemini">모델</label><input id="mGemini" list="lGemini" autocomplete="off"><datalist id="lGemini"></datalist>
+
+  <h3><span class="dot" style="background:var(--gpt)"></span>ChatGPT (검토·아이디어·그림)</h3>
+  <label for="kGpt">OpenAI API 키</label><input id="kGpt" type="password" autocomplete="off" placeholder="sk-...">
+  <label for="mGpt">글 모델</label><input id="mGpt" list="lGpt" autocomplete="off"><datalist id="lGpt"></datalist>
+  <label for="mImg">그림 모델</label><input id="mImg" list="lImg" autocomplete="off"><datalist id="lImg"></datalist>
+
+  <h3>음성</h3>
+  <label class="chk"><input type="checkbox" id="autoSend"> 말하기가 끝나면 바로 보내기</label>
+
+  <div class="row">
+    <button type="button" class="btn" id="testBtn">연결 시험 + 모델 불러오기</button>
+    <button type="button" class="btn pri" id="saveBtn">저장</button>
+    <button type="button" class="btn" id="setClose">닫기</button>
+  </div>
+  <div id="testOut" class="note" style="margin-top:10px;white-space:pre-line"></div>
+  <p class="note">키 만드는 곳: Gemini는 aistudio.google.com, Claude는 platform.claude.com, ChatGPT는 platform.openai.com. Claude와 ChatGPT API는 구독과 별도로 쓴 만큼 요금이 나가요.</p>
+</form></dialog>
+
+<script src="vendor/marked.min.js"></script>
+<script src="vendor/purify.min.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
