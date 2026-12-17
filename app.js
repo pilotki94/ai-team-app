@@ -45,7 +45,60 @@ const projOf = c => D.projects.find(p => p.id === c?.projectId);
 // ---------- 첨부 자료 ----------
 // 자료(PDF·그림·글 파일)는 이 기기의 저장소에 두고, 보낼 때마다 AI에게 함께 보낸다.
 // 대화가 프로젝트에 속하면 프로젝트에도 붙어서, 그 프로젝트의 다른 대화에서도 쓰인다.
-const MAX_TOTAL = 24 * 1024 * 1024; // AI 회사들의 한 번 요청 한도 안쪽
+const MAX_TOTAL = 150 * 1024 * 1024; // 이 기기에 둘 수 있는 자료의 합
+const MAX_SEND = 24 * 1024 * 1024;  // 한 번에 AI에게 보낼 수 있는 크기 (AI 회사 요청 한도 안쪽)
+// 큰 PDF(FCOM 전체 같은 것)는 통째로 보내지 않는다. 쪽마다 글자를 뽑아 두었다가,
+// 질문과 관련된 쪽만 골라 작은 PDF로 만들어 보낸다 (그림·도표도 그대로 들어간다).
+const BIG_PDF_BYTES = 15 * 1024 * 1024, BIG_PDF_PAGES = 80, SEND_PAGES = 30;
+let pdfjs, pdflib;
+const loadPdfjs = async () => { if (!pdfjs) { pdfjs = await import('./vendor/pdf.min.mjs'); pdfjs.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdf.worker.min.mjs', location.href).href; } return pdfjs; };
+const loadPdflib = async () => pdflib ??= await import('./vendor/pdf-lib.esm.min.js');
+async function indexPdf(buf, name) {
+  const lib = await loadPdfjs();
+  const doc = await lib.getDocument({ data: buf.slice(0) }).promise;
+  const pages = [];
+  for (let i = 1; i <= doc.numPages; i++) {
+    const tc = await (await doc.getPage(i)).getTextContent();
+    pages.push(tc.items.map(t => t.str).join(' ').replace(/\s+/g, ' ').trim());
+    if (i % 20 === 0 || i === doc.numPages) tell(`"${name}" 읽는 중… ${i}/${doc.numPages}쪽`);
+  }
+  await (doc.destroy?.() ?? doc.loadingTask?.destroy?.());
+  return pages;
+}
+// 질문과 관련된 쪽 고르기: 찾을 말(영어 매뉴얼 용어 포함)을 정하고, 드문 말일수록 점수를 높게 준다.
+async function searchTerms(q) {
+  const base = q.toLowerCase().match(/[a-z0-9][a-z0-9\-\/]{1,}|[가-힣]{2,}/g) || [];
+  if (!S.kClaude) return base;
+  try {
+    const r = await callClaude({ model: SMALL_CLAUDE, effort: 'low', schema: { type: 'object', additionalProperties: false, required: ['terms'], properties: { terms: { type: 'array', items: { type: 'string' } } } },
+      messages: [{ role: 'user', content: `아래 질문의 답이 들어 있을 매뉴얼(영어로 된 항공기 FCOM·QRH일 수 있음) 쪽을 글자 검색으로 찾으려고 해. 검색어 8~20개를 줘: 매뉴얼에 실제로 쓰일 영어 용어와 약어(예: FUEL PUMP, LOW PRESSURE, CROSSFEED), 그리고 한국어 핵심어. 너무 흔한 말(the, system, 사용)은 빼.\n\n질문: 「${q.slice(0, 1500)}」` }] });
+    return [...new Set([...r.terms.map(t => t.toLowerCase().trim()).filter(Boolean), ...base])];
+  } catch { return base; }
+}
+function pickPages(pages, terms, max = SEND_PAGES) {
+  const low = pages.map(p => p.toLowerCase()), N = pages.length;
+  const score = new Array(N).fill(0);
+  for (const t of terms) {
+    const hits = low.map(p => { let n = 0, i = 0; while ((i = p.indexOf(t, i)) !== -1 && n < 8) { n++; i += t.length; } return n; });
+    const df = hits.filter(Boolean).length; if (!df || df > N * 0.6) continue;
+    const w = Math.log(N / df) + 1 + (t.includes(' ') ? 1 : 0);
+    hits.forEach((n, i) => { if (n) score[i] += Math.min(n, 5) * w; });
+  }
+  const top = score.map((v, i) => [v, i]).filter(x => x[0] > 0).sort((a, b) => b[0] - a[0]);
+  const set = new Set();
+  for (const [, i] of top.slice(0, Math.ceil(max * 0.7))) set.add(i);
+  for (const [, i] of top.slice(0, 8)) if (set.size < max && i + 1 < N) set.add(i + 1); // 절차는 다음 쪽으로 이어지는 일이 많다
+  for (const [, i] of top) { if (set.size >= max) break; set.add(i); }
+  return [...set].sort((a, b) => a - b);
+}
+const ranges = idx => { const out = []; for (const i of idx) { const p = i + 1, l = out.at(-1); if (l && l[1] === p - 1) l[1] = p; else out.push([p, p]); } return out.map(([a, b]) => a === b ? `${a}` : `${a}-${b}`).join(', '); };
+async function slicePdf(blob, idx) {
+  const { PDFDocument } = await loadPdflib();
+  const src = await PDFDocument.load(await blob.arrayBuffer(), { ignoreEncryption: true });
+  const out = await PDFDocument.create();
+  (await out.copyPages(src, idx)).forEach(p => out.addPage(p));
+  return out.saveAsBase64();
+}
 const mb = n => (n / 1048576).toFixed(1) + 'MB';
 const kindOf = f => f.type === 'application/pdf' || /\.pdf$/i.test(f.name) ? 'pdf' : /^image\/(png|jpeg|webp|gif)$/.test(f.type) ? 'image' : 'text';
 const b64 = f => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = () => no(r.error); r.readAsDataURL(f); });
@@ -57,14 +110,28 @@ const tell = t => { $('hint').textContent = t; };
 async function addFiles(list) {
   for (const f of list) {
     const used = sizeOf(filesFor(curChat())) + sizeOf(pending);
-    if (used + f.size > MAX_TOTAL) { tell(`"${f.name}"(${mb(f.size)})은 너무 커요. 자료는 합쳐서 24MB까지예요. 필요한 챕터(예: Fuel)만 PDF로 잘라서 넣어 주세요.`); continue; }
+    if (used + f.size > MAX_TOTAL) { tell(`"${f.name}"(${mb(f.size)})은 너무 커요. 자료는 합쳐서 150MB까지예요.`); continue; }
     const kind = kindOf(f);
     try {
-      const data = kind === 'text' ? await f.text() : await b64(f);
       const id = uid();
-      await idb.set('file:' + id, data);
+      if (kind === 'pdf') {
+        tell(`"${f.name}" 읽는 중…`);
+        const buf = await f.arrayBuffer();
+        const pages = await indexPdf(buf, f.name);
+        if (f.size > BIG_PDF_BYTES || pages.length > BIG_PDF_PAGES) {
+          await idb.set('file:' + id, new Blob([buf], { type: 'application/pdf' }));
+          await idb.set('idx:' + id, pages);
+          const blank = pages.filter(p => p.length < 20).length > pages.length * 0.5;
+          pending.push({ id, name: f.name, kind, mime: 'application/pdf', size: f.size, big: true, pages: pages.length });
+          tell(blank ? `"${f.name}"은 글자가 거의 없는 스캔본이라 관련 쪽 찾기가 잘 안 될 수 있어요.` : `"${f.name}" ${pages.length}쪽 준비 끝. 질문할 때마다 관련 쪽만 골라 보내요.`);
+          continue;
+        }
+        if (f.size > MAX_SEND - sizeOf([...filesFor(curChat()), ...pending].filter(x => !x.big))) { tell('작은 자료들은 합쳐서 24MB까지예요.'); continue; }
+        await idb.set('file:' + id, await b64(f));
+      } else await idb.set('file:' + id, kind === 'text' ? await f.text() : await b64(f));
       pending.push({ id, name: f.name, kind, mime: kind === 'pdf' ? 'application/pdf' : kind === 'image' ? f.type : 'text/plain', size: f.size });
-    } catch { tell(`"${f.name}"을 읽지 못했어요.`); }
+      tell(`"${f.name}" 붙였어요.`);
+    } catch (e) { tell(`"${f.name}"을 읽지 못했어요. (${String(e.message || e).slice(0, 60)})`); }
   }
   renderFiles(); grow();
 }
@@ -73,14 +140,32 @@ async function removeFile(id) {
   const chat = curChat(), p = projOf(chat);
   if (chat?.files) chat.files = chat.files.filter(f => f.id !== id);
   if (p?.files) p.files = p.files.filter(f => f.id !== id);
-  idb.del('file:' + id).catch(() => {});
+  idb.del('file:' + id).catch(() => {}); idb.del('idx:' + id).catch(() => {});
   renderFiles(); persist();
 }
-const loadFiles = async metas => (await Promise.all(metas.map(async m => ({ ...m, data: await idb.get('file:' + m.id).catch(() => null) })))).filter(f => f.data);
+async function loadFiles(metas, question = '') {
+  const out = [];
+  const bigs = metas.filter(m => m.big);
+  const terms = bigs.length ? await searchTerms(question) : [];
+  for (const m of metas) {
+    const data = await idb.get('file:' + m.id).catch(() => null); if (!data) continue;
+    if (!m.big) { out.push({ ...m, data }); continue; }
+    const pages = await idb.get('idx:' + m.id).catch(() => null) || [];
+    let idx = pickPages(pages, terms, Math.max(8, Math.floor(SEND_PAGES / bigs.length)));
+    if (!idx.length) idx = [...Array(Math.min(10, pages.length)).keys()]; // 못 찾으면 앞쪽(목차)을 보낸다
+    let b = await slicePdf(data, idx);
+    while (b.length * 0.75 > MAX_SEND / bigs.length && idx.length > 4) { idx = idx.slice(0, Math.floor(idx.length * 0.7)); b = await slicePdf(data, idx); }
+    out.push({ ...m, data: b, used: ranges(idx), note: `"${m.name}"(전체 ${m.pages}쪽)에서 질문과 관련된 쪽만 골라 보냈어. 보낸 순서대로 원본 쪽 번호는 ${idx.map(i => i + 1).join(', ')}이야. 쪽 번호를 밝힐 때는 원본 쪽 번호로 말해. 필요한 내용이 안 보이면 다른 쪽에 있을 수 있다고 알려 줘.` });
+  }
+  return out;
+}
+const usedNote = files => files.filter(f => f.used).map(f => `📚 ${f.name}: 원본 ${f.used}쪽을 보냈어요`).join('\n');
 // 첫 질문에 자료를 붙인다. 회사마다 붙이는 모양이 다르다.
 function withFiles(who, messages, files) {
   if (!files?.length || !messages.length) return messages;
-  const [first, ...rest] = messages;
+  let [first, ...rest] = messages;
+  const notes = files.filter(f => f.note).map(f => '[자료 안내] ' + f.note).join('\n');
+  if (notes) first = { ...first, content: notes + '\n\n' + first.content };
   let parts;
   if (who === 'claude') {
     parts = files.map(f => f.kind === 'pdf' ? { type: 'document', title: f.name, source: { type: 'base64', media_type: 'application/pdf', data: f.data } }
@@ -264,8 +349,10 @@ async function send(text) {
     await routeProject(chat, text);
     const proj = projOf(chat);
     if (proj && chat.files?.length) { proj.files = byId([...(proj.files || []), ...chat.files]); renderFiles(); }
-    const files = await loadFiles(filesFor(chat));
-    if (files.length) ai.status = `자료 ${files.length}개를 읽는 중…`, render();
+    if (filesFor(chat).length) { ai.status = '자료에서 관련 내용을 찾는 중…'; render(); }
+    const files = await loadFiles(filesFor(chat), chat.msgs.filter(m => m.role === 'user').slice(-2).map(m => m.text).join('\n'));
+    ai.used = usedNote(files);
+    if (files.length) { ai.status = '생각하는 중…'; render(); }
     const msgs = tidy(history(chat));
     if (mode === 'claude') Object.assign(ai, await callClaude({ system: baseSystem('Claude', proj, files), messages: msgs, search: S.wClaude, files, signal: ctl.signal }));
     else if (mode === 'gemini') Object.assign(ai, await callGemini({ system: baseSystem('Gemini, 조사 담당', proj, files), messages: msgs, files, signal: ctl.signal }));
@@ -307,7 +394,8 @@ async function runPlan(mi) {
   delete ai.draft; delete ai.error;
   const ctl = new AbortController(); busy = ctl; setBusy(true);
   try {
-    const files = await loadFiles(filesFor(chat));
+    const files = await loadFiles(filesFor(chat), chat.msgs.slice(0, mi).filter(m => m.role === 'user').slice(-2).map(m => m.text).join('\n'));
+    ai.used = usedNote(files);
     await runTeam(ai, projOf(chat), tidy(history({ msgs: chat.msgs.slice(0, mi) })), files, ctl.signal);
     delete ai.status;
     if (S.speak) speak(ai.text);
@@ -386,6 +474,7 @@ function render() {
       ${m.plan && !m.draft ? `<div class="plan"><h3>팀장이 나눈 일</h3>${m.plan.map(s => `<div class="step ${s.state}"><span class="st">${ICON[s.state]}</span><span><b>${esc(AI[s.ai]?.name)}</b>${s.sub ? ' <small>(Claude가 대신함)</small>' : ''} ${esc(s.task)}</span></div>`).join('')}</div>` : ''}
       ${(m.parts || []).map(p => `<details class="part"${p.error ? " open" : ""}><summary>${esc(AI[p.ai]?.name)}의 결과 보기${p.note ? ' (대신함)' : ''}</summary>${p.note ? `<p class="note">${esc(p.note)}</p>` : ''}${p.error ? `<p class="err">${esc(p.error)}</p>` : img(p.img) + md(p.ai === 'image' ? '' : p.text)}${srcs(p.sources)}</details>`).join('')}
       <div class="body">${img(m.img)}${m.text ? md(m.text) : ''}</div>
+      ${m.used && !m.draft ? `<p class="note">${esc(m.used).replace(/\n/g, '<br>')}</p>` : ''}
       ${m.status ? `<div class="think">${esc(m.status)}</div>` : ''}
       ${m.error ? `<p class="err">${esc(m.error)}</p>` : ''}
       ${srcs(m.sources)}
@@ -408,7 +497,7 @@ function renderHeader() {
 }
 function renderFiles() {
   const on = filesFor(curChat());
-  const chip = (f, label) => `<span class="fchip" title="${esc(f.name)} · ${mb(f.size)}"><span>${label} ${esc(f.name)}</span><button type="button" data-rmfile="${f.id}" aria-label="${esc(f.name)} 빼기">✕</button></span>`;
+  const chip = (f, label) => `<span class="fchip" title="${esc(f.name)} · ${mb(f.size)}${f.big ? ' · 관련 쪽만 골라 보냄' : ''}"><span>${label} ${esc(f.name)}${f.big ? ` <small>(${f.pages}쪽)</small>` : ''}</span><button type="button" data-rmfile="${f.id}" aria-label="${esc(f.name)} 빼기">✕</button></span>`;
   $('files').innerHTML = on.map(f => chip(f, '📚')).join('') + pending.map(f => chip(f, '📎')).join('');
 }
 function renderModes() {
