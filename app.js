@@ -84,6 +84,8 @@ async function callGemini({ system, messages, search = true, signal }) {
     method: 'POST', signal, headers: { 'Content-Type': 'application/json', 'x-goog-api-key': S.kGemini }, body: JSON.stringify(body),
   });
   const j = await r.json().catch(() => ({}));
+  // 무료 키는 구글 검색 사용량이 먼저 바닥날 수 있어서, 검색 없이 한 번 더 시도한다.
+  if (r.status === 429 && search) return callGemini({ system, messages, search: false, signal });
   if (!r.ok) throw new Error('Gemini 오류: ' + (j.error?.message || r.status));
   const cand = j.candidates?.[0];
   const text = (cand?.content?.parts || []).map(p => p.text || '').join('');
@@ -112,6 +114,16 @@ async function genImage(prompt, signal) {
   if (d?.b64_json) return 'data:image/png;base64,' + d.b64_json;
   if (d?.url) return d.url;
   throw new Error('그림을 받지 못했어요.');
+}
+// 자주 나는 오류를 쉬운 말로 바꾼다.
+function friendly(msg) {
+  const m = String(msg || '');
+  if (/Gemini/.test(m) && /quota|RESOURCE_EXHAUSTED|429/i.test(m)) return 'Gemini 무료 사용량을 다 썼어요. 잠시 뒤(보통 1분~하루) 다시 되거나, 설정에서 더 가벼운 Gemini 모델(flash-lite)을 고르면 돼요.';
+  if (/ChatGPT/.test(m) && /credits|quota|billing|insufficient/i.test(m)) return 'ChatGPT API 크레딧이 없어요. platform.openai.com의 Billing에서 결제 수단을 등록하고 크레딧을 충전해야 해요. (ChatGPT Plus 구독과는 별개예요.)';
+  if (/credit balance|billing/i.test(m)) return 'Claude API 크레딧이 부족해요. platform.claude.com의 Billing에서 충전해 주세요.';
+  if (/401|invalid.*key|API key not valid|authentication/i.test(m)) return '키가 올바르지 않아요. 설정에서 키를 다시 확인해 주세요. (' + m.slice(0, 80) + ')';
+  if (/model.*(not found|does not exist)|not_found/i.test(m)) return '모델 이름이 맞지 않아요. 설정에서 \'연결 시험 + 모델 불러오기\'를 눌러 주세요.';
+  return m;
 }
 const dedupe = a => [...new Map(a.filter(s => /^https:\/\//.test(s.url)).map(s => [s.url, s])).values()].slice(0, 8);
 
@@ -184,7 +196,7 @@ async function send(text) {
     updateNotes(chat);
   } catch (e) {
     delete ai.status;
-    ai.error = e.name === 'AbortError' ? '멈췄어요.' : (e.message || String(e));
+    ai.error = e.name === 'AbortError' ? '멈췄어요.' : friendly(e.message || String(e));
   } finally {
     busy = null; setBusy(false); chat.updated = Date.now(); render(); persist();
   }
@@ -219,7 +231,7 @@ async function runPlan(mi) {
     updateNotes(chat);
   } catch (e) {
     delete ai.status;
-    ai.error = e.name === 'AbortError' ? '멈췄어요.' : (e.message || String(e));
+    ai.error = e.name === 'AbortError' ? '멈췄어요.' : friendly(e.message || String(e));
   } finally {
     busy = null; setBusy(false); chat.updated = Date.now(); render(); persist();
   }
@@ -244,8 +256,17 @@ async function runTeam(ai, proj, msgs, signal) {
       st.state = 'done';
     } catch (e) {
       if (e.name === 'AbortError') throw e;
-      st.state = 'fail'; ai.parts.push({ ai: st.ai, task: st.task, text: '', error: e.message });
-      ctx += `\n[${AI[st.ai].name}] 실패: ${e.message}\n`;
+      const why = friendly(e.message);
+      // 조사·검토 팀원이 실패하면 Claude가 대신 맡는다 (그림은 대신할 수 없음).
+      if (st.ai !== 'image' && st.ai !== 'claude' && S.kClaude) try {
+        const out = await callClaude({ system: baseSystem(`Claude (${AI[st.ai].name} 대신)`, proj), search: st.ai === 'gemini', signal, messages: [{ role: 'user', content:
+          `Ki의 원래 요청: """${msgs.at(-1).content}"""\n${ctx ? '\n앞 팀원들의 결과:\n' + ctx + '\n' : ''}\n네가 할 일: ${st.task}` }] });
+        ai.parts.push({ ai: 'claude', task: st.task, note: `${AI[st.ai].name} 실패로 Claude가 대신했어요: ${why}`, ...out });
+        ctx += `\n[Claude, ${AI[st.ai].name} 대신] ${out.text.slice(0, 6000)}\n`;
+        st.state = 'done'; st.sub = true; render(); continue;
+      } catch (e2) { if (e2.name === 'AbortError') throw e2; }
+      st.state = 'fail'; ai.parts.push({ ai: st.ai, task: st.task, text: '', error: why });
+      ctx += `\n[${AI[st.ai].name}] 실패: ${why}\n`;
     }
     render();
   }
@@ -279,8 +300,8 @@ function render() {
           <textarea data-mi="${i}" data-si="${j}" data-f="task" rows="2" aria-label="${j + 1}단계 할 일">${esc(s.task)}</textarea>
           <button type="button" class="btn" data-del="${i}:${j}" aria-label="${j + 1}단계 빼기">빼기</button></div>`).join('')}
         <div class="row"><button type="button" class="btn" data-add="${i}">+ 단계 추가</button><button type="button" class="btn pri" data-go="${i}">진행</button></div></div>` : ''}
-      ${m.plan && !m.draft ? `<div class="plan"><h3>팀장이 나눈 일</h3>${m.plan.map(s => `<div class="step ${s.state}"><span class="st">${ICON[s.state]}</span><span><b>${esc(AI[s.ai]?.name)}</b> ${esc(s.task)}</span></div>`).join('')}</div>` : ''}
-      ${(m.parts || []).map(p => `<details class="part"${p.error ? " open" : ""}><summary>${esc(AI[p.ai]?.name)}의 결과 보기</summary>${p.error ? `<p class="err">${esc(p.error)}</p>` : img(p.img) + md(p.ai === 'image' ? '' : p.text)}${srcs(p.sources)}</details>`).join('')}
+      ${m.plan && !m.draft ? `<div class="plan"><h3>팀장이 나눈 일</h3>${m.plan.map(s => `<div class="step ${s.state}"><span class="st">${ICON[s.state]}</span><span><b>${esc(AI[s.ai]?.name)}</b>${s.sub ? ' <small>(Claude가 대신함)</small>' : ''} ${esc(s.task)}</span></div>`).join('')}</div>` : ''}
+      ${(m.parts || []).map(p => `<details class="part"${p.error ? " open" : ""}><summary>${esc(AI[p.ai]?.name)}의 결과 보기${p.note ? ' (대신함)' : ''}</summary>${p.note ? `<p class="note">${esc(p.note)}</p>` : ''}${p.error ? `<p class="err">${esc(p.error)}</p>` : img(p.img) + md(p.ai === 'image' ? '' : p.text)}${srcs(p.sources)}</details>`).join('')}
       <div class="body">${img(m.img)}${m.text ? md(m.text) : ''}</div>
       ${m.status ? `<div class="think">${esc(m.status)}</div>` : ''}
       ${m.error ? `<p class="err">${esc(m.error)}</p>` : ''}
