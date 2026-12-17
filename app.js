@@ -338,6 +338,14 @@ async function updateNotes(chat) {
 
 // ---------- 보내기 ----------
 let busy = null;
+// 진행 상황 표시: 지금 하는 일, 몇 단계 중 몇 번째인지, 걸린 시간
+function prog(ai, text, step, total) {
+  ai.status = text; ai.t0 ??= Date.now();
+  if (step) { ai.step = step; ai.total = total; } else { delete ai.step; delete ai.total; }
+  render();
+}
+const done = ai => { delete ai.status; delete ai.step; delete ai.total; delete ai.t0; };
+const pagesNote = files => files.filter(f => f.used).map(f => `${f.name} ${f.used}쪽`).join(', ');
 async function send(text) {
   text = text.trim(); if (!text || busy) return;
   let chat = curChat();
@@ -347,18 +355,20 @@ async function send(text) {
   chat.msgs.push(um);
   chat.updated = Date.now();
   const mode = D.mode;
-  const ai = { role: 'ai', ai: mode === 'team' ? 'team' : mode, text: '', status: '생각하는 중…' };
+  const ai = { role: 'ai', ai: mode === 'team' ? 'team' : mode, text: '', status: '요청을 받았어요…', t0: Date.now() };
   chat.msgs.push(ai);
   render(); persist();
   const ctl = new AbortController(); busy = ctl; setBusy(true);
   try {
+    prog(ai, '어느 프로젝트 이야기인지 확인하는 중…');
     await routeProject(chat, text);
     const proj = projOf(chat);
     if (proj && chat.files?.length) { proj.files = byId([...(proj.files || []), ...chat.files]); renderFiles(); }
-    if (filesFor(chat).length) { ai.status = '자료에서 관련 내용을 찾는 중…'; render(); }
+    if (filesFor(chat).length) prog(ai, `첨부 자료 ${filesFor(chat).length}개에서 관련 쪽을 찾는 중…`);
     const files = await loadFiles(filesFor(chat), chat.msgs.filter(m => m.role === 'user').slice(-2).map(m => m.text).join('\n'));
     ai.used = usedNote(files);
-    if (files.length) { ai.status = '생각하는 중…'; render(); }
+    const WHO = { talk: 'Claude', claude: 'Claude', gemini: 'Gemini', gpt: 'ChatGPT', team: '팀장 Claude' }[mode];
+    if (mode !== 'image') prog(ai, files.length ? `${WHO}가 자료(${pagesNote(files) || files.map(f => f.name).join(', ')})를 읽고 답을 쓰는 중…` : `${WHO}가 답을 쓰는 중…`);
     const msgs = tidy(history(chat));
     if (mode === 'talk') {
       const prev = chat.msgs.slice(0, -2).reverse().find(m => m.role === 'ai');
@@ -369,7 +379,7 @@ async function send(text) {
       if (prev?.offer && YES.test(text)) {
         ai.ai = 'team';
         await planTeam(ai, proj, tidy([...msgs.slice(0, -1), { role: 'user', content: prev.offer }]), files, ctl.signal);
-        delete prev.offer; delete ai.status;
+        delete prev.offer; done(ai);
         ai.say = '팀 계획을 화면에 올렸어요. 고칠 게 없으면 진행이라고 말하거나 진행 버튼을 눌러 주세요.';
         talkSpeak(ai.say);
         return;
@@ -377,7 +387,7 @@ async function send(text) {
       const r = await callClaude({ system: baseSystem('Claude', proj, files) + TALK_RULE, messages: msgs, search: S.wClaude, files, effort: 'low', signal: ctl.signal });
       Object.assign(ai, r);
       if (/\[\[TEAM\]\]/.test(ai.text)) { ai.text = ai.text.replace(/\s*\[\[TEAM\]\]\s*/g, '').trim(); ai.offer = text; }
-      delete ai.status;
+      done(ai);
       talkSpeak(ai.text);
       updateNotes(chat);
       return;
@@ -385,13 +395,13 @@ async function send(text) {
     if (mode === 'claude') Object.assign(ai, await callClaude({ system: baseSystem('Claude', proj, files), messages: msgs, search: S.wClaude, files, signal: ctl.signal }));
     else if (mode === 'gemini') Object.assign(ai, await callGemini({ system: baseSystem('Gemini, 조사 담당', proj, files), messages: msgs, files, signal: ctl.signal }));
     else if (mode === 'gpt') Object.assign(ai, await callGpt({ system: baseSystem('ChatGPT, 검토와 아이디어 담당', proj, files), messages: msgs, files, signal: ctl.signal }));
-    else if (mode === 'image') { ai.status = '그림 그리는 중…'; render(); ai.img = await genImage(text, ctl.signal); ai.text = '그림을 그렸어요.'; }
-    else { await planTeam(ai, proj, msgs, files, ctl.signal); delete ai.status; return; }
-    delete ai.status;
+    else if (mode === 'image') { prog(ai, 'ChatGPT가 그림을 그리는 중… (보통 20초~1분)'); ai.img = await genImage(text, ctl.signal); ai.text = '그림을 그렸어요.'; }
+    else { await planTeam(ai, proj, msgs, files, ctl.signal); done(ai); return; }
+    done(ai);
     if (S.speak) speak(ai.text);
     updateNotes(chat);
   } catch (e) {
-    delete ai.status;
+    done(ai);
     ai.error = e.name === 'AbortError' ? '멈췄어요.' : friendly(e.message || String(e));
   } finally {
     busy = null; setBusy(false); chat.updated = Date.now(); render(); persist();
@@ -399,7 +409,7 @@ async function send(text) {
 }
 
 async function planTeam(ai, proj, msgs, files, signal) {
-  ai.status = '팀장 Claude가 일을 나누는 중…'; render();
+  prog(ai, '팀장 Claude가 일을 나누는 중…');
   const have = { claude: !!S.kClaude, gemini: !!S.kGemini, gpt: !!S.kGpt, image: !!S.kGpt };
   const schema = { type: 'object', additionalProperties: false, required: ['steps'], properties: { steps: { type: 'array', items: {
     type: 'object', additionalProperties: false, required: ['ai', 'task'], properties: { ai: { type: 'string', enum: ['gemini', 'gpt', 'image', 'claude'] }, task: { type: 'string' } } } } } };
@@ -419,17 +429,18 @@ async function runPlan(mi) {
   if (!ai?.draft || busy) return;
   ai.plan = ai.plan.filter(s => s.task.trim());
   if (!ai.plan.length) { ai.error = '할 일이 없어요. 단계를 추가해 주세요.'; render(); return; }
-  delete ai.draft; delete ai.error;
+  delete ai.draft; delete ai.error; ai.t0 = Date.now();
   const ctl = new AbortController(); busy = ctl; setBusy(true);
   try {
+    if (filesFor(chat).length) prog(ai, '첨부 자료에서 관련 쪽을 찾는 중…', 0, ai.plan.length + 1);
     const files = await loadFiles(filesFor(chat), chat.msgs.slice(0, mi).filter(m => m.role === 'user').slice(-2).map(m => m.text).join('\n'));
     ai.used = usedNote(files);
     await runTeam(ai, projOf(chat), tidy(history({ msgs: chat.msgs.slice(0, mi) })), files, ctl.signal);
-    delete ai.status;
+    done(ai);
     if (D.mode === 'talk') talkSpeak(ai.text); else if (S.speak) speak(ai.text);
     updateNotes(chat);
   } catch (e) {
-    delete ai.status;
+    done(ai);
     ai.error = e.name === 'AbortError' ? '멈췄어요.' : friendly(e.message || String(e));
   } finally {
     busy = null; setBusy(false); chat.updated = Date.now(); render(); persist();
@@ -440,8 +451,10 @@ async function runTeam(ai, proj, msgs, files, signal) {
   ai.parts = [];
   render();
   let ctx = '';
-  for (const st of ai.plan) {
-    st.state = 'run'; render();
+  const total = ai.plan.length + 1;
+  for (const [k, st] of ai.plan.entries()) {
+    st.state = 'run';
+    prog(ai, `${AI[st.ai].name}가 일하는 중: ${st.task.slice(0, 60)}${st.task.length > 60 ? '…' : ''}`, k + 1, total);
     try {
       const sys = baseSystem(`${AI[st.ai].name} (AI팀 팀원)`, proj, files);
       const m = [{ role: 'user', content: `Ki의 원래 요청: """${msgs.at(-1).content}"""\n${ctx ? '\n앞 팀원들의 결과:\n' + ctx + '\n' : ''}\n네가 할 일: ${st.task}` }];
@@ -458,6 +471,7 @@ async function runTeam(ai, proj, msgs, files, signal) {
       const why = friendly(e.message);
       // 조사·검토 팀원이 실패하면 Claude가 대신 맡는다 (그림은 대신할 수 없음).
       if (st.ai !== 'image' && st.ai !== 'claude' && S.kClaude) try {
+        prog(ai, `${AI[st.ai].name}가 안 돼서 Claude가 대신하는 중…`, k + 1, total);
         const out = await callClaude({ system: baseSystem(`Claude (${AI[st.ai].name} 대신)`, proj, files), search: st.ai === 'gemini' && !files.length, files, signal, messages: [{ role: 'user', content:
           `Ki의 원래 요청: """${msgs.at(-1).content}"""\n${ctx ? '\n앞 팀원들의 결과:\n' + ctx + '\n' : ''}\n네가 할 일: ${st.task}` }] });
         ai.parts.push({ ai: 'claude', task: st.task, note: `${AI[st.ai].name} 실패로 Claude가 대신했어요: ${why}`, ...out });
@@ -469,7 +483,7 @@ async function runTeam(ai, proj, msgs, files, signal) {
     }
     render();
   }
-  ai.status = '팀장 Claude가 정리하는 중…'; render();
+  prog(ai, '팀장 Claude가 결과를 모아 최종 답을 쓰는 중…', total, total);
   const fin = await callClaude({ signal, files, system: baseSystem('팀장 Claude', proj, files), messages: tidy([...msgs.slice(0, -1), { role: 'user', content:
     `Ki의 요청: """${msgs.at(-1).content}"""\n\n팀원들의 결과:\n${ctx}\n\n이걸 바탕으로 Ki에게 줄 최종 답을 써 줘. 누가 무엇을 했는지는 한 줄로만 밝히고, 결과 위주로. 실패한 팀원이 있으면 짧게 알려 줘.` }]) });
   ai.text = fin.text;
@@ -503,7 +517,7 @@ function render() {
       ${(m.parts || []).map(p => `<details class="part"${p.error ? " open" : ""}><summary>${esc(AI[p.ai]?.name)}의 결과 보기${p.note ? ' (대신함)' : ''}</summary>${p.note ? `<p class="note">${esc(p.note)}</p>` : ''}${p.error ? `<p class="err">${esc(p.error)}</p>` : img(p.img) + md(p.ai === 'image' ? '' : p.text)}${srcs(p.sources)}</details>`).join('')}
       <div class="body">${img(m.img)}${m.text ? md(m.text) : ''}</div>
       ${m.used && !m.draft ? `<p class="note">${esc(m.used).replace(/\n/g, '<br>')}</p>` : ''}
-      ${m.status ? `<div class="think">${esc(m.status)}</div>` : ''}
+      ${m.status ? `<div class="think" role="status"><div class="tl"><span class="spin" aria-hidden="true"></span><span>${m.step ? `<b>${m.step}/${m.total}단계</b> · ` : ''}${esc(m.status)}</span><small class="el" data-t0="${m.t0 || Date.now()}">${elapsed(m.t0)}</small></div>${m.step ? `<div class="bar"><i style="width:${Math.round((m.step - 0.5) / m.total * 100)}%"></i></div>` : ''}</div>` : ''}
       ${m.error ? `<p class="err">${esc(m.error)}</p>` : ''}
       ${srcs(m.sources)}
       ${m.offer && !m.status ? `<div class="row"><button type="button" class="btn pri" data-offer="${i}">팀으로 나눠서 하기</button></div>` : ''}
@@ -544,6 +558,10 @@ function setBusy(b) {
   $('send').innerHTML = b ? '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>' : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 19V5M5 12l7-7 7 7"/></svg>';
 }
 async function copy(t, b) { try { await navigator.clipboard.writeText(t); b.textContent = '복사됨'; setTimeout(() => b.textContent = '복사', 1500); } catch { b.textContent = '복사 안 됨'; } }
+
+// 걸린 시간을 1초마다 고친다 (화면 전체를 다시 그리지 않음)
+function elapsed(t0) { const s = Math.max(0, Math.floor((Date.now() - (t0 || Date.now())) / 1000)); return s < 60 ? `${s}초` : `${Math.floor(s / 60)}분 ${s % 60}초`; }
+setInterval(() => document.querySelectorAll('.think .el').forEach(e => { e.textContent = elapsed(Number(e.dataset.t0)); }), 1000);
 
 // ---------- 음성 ----------
 const plain = s => (s || '').replace(/```[\s\S]*?```/g, ' 코드는 화면에서 확인해 주세요. ').replace(/[#*_`>|-]+/g, ' ').replace(/\[(.*?)\]\(.*?\)/g, '$1');
