@@ -81,6 +81,14 @@ footer{padding:8px 12px calc(10px + env(safe-area-inset-bottom));border-top:1px 
 #send{background:var(--accent);color:#fff;border-radius:50%}
 #send:disabled{opacity:.4}
 #mic.on{background:#e5484d;color:#fff;border-radius:50%}
+#mic.wait{opacity:.5;pointer-events:none}
+.files{display:flex;gap:6px;flex-wrap:wrap;max-width:760px;margin:0 auto 6px}
+.files:empty{display:none}
+.fchip{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--line);background:var(--panel);border-radius:10px;padding:4px 4px 4px 10px;font-size:13px;max-width:100%}
+.fchip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:240px}
+.fchip button{border:0;background:none;min-width:32px;min-height:32px;border-radius:8px;color:var(--mute)}
+.fchip.sm{padding:2px 8px;font-size:12px;background:none}
+.msg.user .fl{display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;margin-bottom:4px}
 .hint{max-width:760px;margin:6px auto 0;font-size:12px;color:var(--mute);text-align:center}
 dialog{border:0;border-radius:18px;background:var(--panel);color:var(--ink);width:min(560px,94vw);max-height:90dvh;padding:0}
 dialog::backdrop{background:rgb(0 0 0/.4)}
@@ -113,7 +121,10 @@ dialog::backdrop{background:rgb(0 0 0/.4)}
   <main id="main"><div class="wrap" id="chat"></div></main>
   <footer>
     <div class="modes" id="modes" role="group" aria-label="누구에게 맡길까요"></div>
+    <div class="files" id="files"></div>
     <form class="box" id="form">
+      <button type="button" class="ib" id="attach" aria-label="자료 첨부 (PDF·그림·글 파일)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5 12.5 20a5 5 0 0 1-7-7L14 4.5a3.3 3.3 0 0 1 4.7 4.7L10.2 17.7a1.7 1.7 0 0 1-2.4-2.4L15.5 7.6"/></svg></button>
+      <input type="file" id="fileIn" multiple accept=".pdf,application/pdf,image/png,image/jpeg,image/webp,image/gif,.txt,.md,.csv,text/plain,text/markdown,text/csv" hidden>
       <button type="button" class="ib" id="mic" aria-label="말로 입력"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
       <textarea id="input" rows="1" placeholder="무엇을 도와드릴까요?" aria-label="메시지"></textarea>
       <button class="ib" id="send" aria-label="보내기" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
@@ -148,6 +159,9 @@ dialog::backdrop{background:rgb(0 0 0/.4)}
 
   <h3>음성</h3>
   <label class="chk"><input type="checkbox" id="autoSend"> 말하기가 끝나면 바로 보내기</label>
+  <label class="chk"><input type="checkbox" id="aiMic"> AI 받아쓰기 (더 정확함, Gemini 키 필요)</label>
+  <label for="vocab">받아쓰기 힌트 단어 (쉼표로 구분, 자주 쓰는 용어를 넣으면 더 잘 알아들어요)</label>
+  <textarea id="vocab" rows="3" style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);font-size:15px"></textarea>
 
   <div class="row">
     <button type="button" class="btn" id="testBtn">연결 시험 + 모델 불러오기</button>
