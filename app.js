@@ -134,6 +134,9 @@ const baseSystem = (who, proj) => [
   '항상 한국어로, 쉽고 친절하게 답해. 결론부터 말하고, 코드가 필요하면 완성된 코드를 코드 블록으로 줘.',
   '이 앱에는 파일을 저장하거나 PC를 조작하는 기능이 없어. 코드는 Ki가 복사해서 쓸 수 있게 써 줘.',
   '매매·자산 프로그램이라면 실제 주문이 나가는 코드는 모의투자로 먼저 시험하라고 알려 줘.',
+  '그림으로 보여 주면 이해가 쉬운 설명(장치의 작동 원리, 계통도, 흐름)에는 단순한 그림을 ```svg 코드 블록으로 넣어 줘. viewBox를 쓰고, 글자는 한국어, 색은 3~4가지만, 선과 상자 위주로 단순하게.',
+  '내용이 여러 갈래면(예: 작동 원리 / 매뉴얼 설명 / 비정상 상황 대처) 각 갈래를 <details><summary>제목</summary> ... </details> 로 접어 두어 Ki가 골라서 펼쳐 보게 해. <summary> 줄 다음과 </details> 앞에는 빈 줄을 넣어.',
+  '항공기 계통이나 절차를 설명할 때는 일반적인 지식이라는 점을 밝히고, 실제 운항에는 회사의 최신 FCOM·QRH를 따르라고 짧게 덧붙여. 절차 이름과 순서를 지어내지 마.',
   proj ? `\n지금 진행 중인 프로젝트: "${proj.name}"\n프로젝트 노트(지금까지의 결정과 진행 상황):\n${proj.notes || '(아직 없음)'}` : '',
 ].join('\n');
 
@@ -308,6 +311,14 @@ function render() {
       ${srcs(m.sources)}
       ${!m.status && !m.draft ? `<div class="tools"><button data-copy="${i}">복사</button><button data-say="${i}">읽어 주기</button></div>` : ''}
     </div>`).join('');
+  // ```svg 블록은 그림으로 보여 준다 (안전하게 걸러서).
+  el.querySelectorAll('pre > code.language-svg').forEach(code => {
+    const svg = DOMPurify.sanitize(code.textContent, { USE_PROFILES: { svg: true, svgFilters: true } });
+    if (!/<svg/i.test(svg)) return;
+    const fig = document.createElement('div'); fig.className = 'fig'; fig.innerHTML = svg;
+    const d = document.createElement('details'); d.innerHTML = '<summary>그림 코드 보기</summary>';
+    const pre = code.parentElement; pre.replaceWith(fig); d.append(pre); fig.after(d);
+  });
   el.querySelectorAll('pre').forEach(pre => { const b = document.createElement('button'); b.className = 'copy'; b.type = 'button'; b.textContent = '복사'; b.onclick = () => copy(pre.innerText.replace(/복사$/, ''), b); pre.append(b); });
   const main = $('main'); main.scrollTop = main.scrollHeight;
 }
@@ -429,6 +440,10 @@ function submit() { if (busy) { busy.abort(); return; } const t = $('input').val
 }
 
 // ---------- 시작 ----------
+// 링크로 할 말을 미리 채워 열 수 있다: ?q=할말&mode=team (보내기는 Ki가 직접 누른다)
+const QP = new URLSearchParams(location.search);
 renderModes(); render();
-idb.get('data').then(d => { if (d) D = { ...D, ...d }; renderModes(); render(); if (!S.kClaude && !S.kGemini && !S.kGpt) openSet(); }).catch(() => { if (!S.kClaude && !S.kGemini && !S.kGpt) openSet(); });
+idb.get('data').then(d => { if (d) D = { ...D, ...d };
+  if (QP.get('q')) { D.cur = null; $('input').value = QP.get('q'); if (AI[QP.get('mode')]) D.mode = QP.get('mode'); window.history.replaceState(null, '', location.pathname); setTimeout(grow); }
+  renderModes(); render(); if (!S.kClaude && !S.kGemini && !S.kGpt) openSet(); }).catch(() => { if (!S.kClaude && !S.kGemini && !S.kGpt) openSet(); });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

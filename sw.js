@@ -1,5 +1,5 @@
 // 앱 화면만 저장해 두고, AI 호출은 항상 인터넷으로 보낸다.
-const CACHE = 'ai-team-v3';
+const CACHE = 'ai-team-v4';
 const SHELL = ['./', './index.html', './app.js', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png', './vendor/anthropic.mjs', './vendor/marked.min.js', './vendor/purify.min.js'];
 
 self.addEventListener('install', e => {
